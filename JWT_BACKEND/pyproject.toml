@@ -9,6 +9,7 @@ dependencies = [
     "langchain-google-genai==2.0.8",
     "langgraph==0.2.60",
     "pydantic==2.10.3",
+    "rapidfuzz==3.12.2",
 ]
 
 [tool.vercel]
