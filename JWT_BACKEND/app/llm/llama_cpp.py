@@ -28,6 +28,7 @@ class LlamaCppUnavailable(RuntimeError):
 class LlamaCppSettings:
     base_url: str
     model: str
+    api_key: str
     timeout_seconds: float
     max_tokens: int
     temperature: float
@@ -43,6 +44,7 @@ class LlamaCppSettings:
         return cls(
             base_url=base_url,
             model=os.getenv("LLAMA_CPP_MODEL", "raksha-qwen").strip() or "raksha-qwen",
+            api_key=os.getenv("LLAMA_CPP_API_KEY", "").strip(),
             timeout_seconds=_positive_float("LLAMA_CPP_TIMEOUT_SECONDS", 60.0),
             max_tokens=_positive_int("LLAMA_CPP_MAX_TOKENS", 256),
             temperature=_non_negative_float("LLAMA_CPP_TEMPERATURE", 0.1),
@@ -167,6 +169,13 @@ def _health_url(base_url: str) -> str:
     return f"{base}/health"
 
 
+def _request_headers(api_key: str) -> dict[str, str]:
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return headers
+
+
 def check_health() -> dict[str, Any]:
     """Check llama.cpp server health without sending user data."""
     settings = LlamaCppSettings.from_env()
@@ -233,7 +242,7 @@ def invoke_structured(
                 response = client.post(
                     url,
                     json=payload,
-                    headers={"Content-Type": "application/json"},
+                    headers=_request_headers(settings.api_key),
                 )
                 if response.status_code >= 500:
                     raise LlamaCppUnavailable("llama.cpp server returned a server error")

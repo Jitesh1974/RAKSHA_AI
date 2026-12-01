@@ -1,0 +1,7 @@
+[project]
+name = "raksha-ai-backend"
+version = "1.0.0"
+requires-python = ">=3.12,<3.14"
+
+[tool.vercel]
+entrypoint = "app.vercel:app"
