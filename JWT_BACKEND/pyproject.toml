@@ -2,6 +2,14 @@
 name = "raksha-ai-backend"
 version = "1.0.0"
 requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi==0.115.6",
+    "httpx==0.28.1",
+    "langchain-core==0.3.28",
+    "langchain-google-genai==2.0.8",
+    "langgraph==0.2.60",
+    "pydantic==2.10.3",
+]
 
 [tool.vercel]
 entrypoint = "app.vercel:app"
