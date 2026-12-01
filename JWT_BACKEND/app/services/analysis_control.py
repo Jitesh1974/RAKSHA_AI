@@ -14,7 +14,11 @@ from typing import Any, Callable, Iterator, TypeVar
 
 from langchain_google_genai import ChatGoogleGenerativeAI
 
-from app.llm.llama_cpp import LlamaCppUnavailable, invoke_structured as invoke_llama_structured
+from app.llm.llama_cpp import (
+    LlamaCppUnavailable,
+    invoke_structured as invoke_llama_structured,
+    invoke_workers_ai_structured,
+)
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
@@ -313,6 +317,46 @@ class AnalysisController:
             self._llm_slots.release()
         raise AnalysisUnavailable("llama.cpp analysis unavailable") from last_error
 
+    def _invoke_workers_ai_structured(
+        self,
+        *,
+        schema: type[T],
+        messages: list[Any],
+        temperature: float,
+        request_id: str,
+        agent: str,
+    ) -> T:
+        deadline = self._clock() + self.settings.max_analysis_queue_wait_seconds
+        if not self._llm_slots.acquire(timeout=max(0.0, deadline - self._clock())):
+            raise AnalysisUnavailable("Workers AI concurrency limit reached")
+        try:
+            logger.info(
+                "agent_started request_id=%s agent=%s provider=cloudflare_workers_ai",
+                request_id,
+                agent,
+            )
+            result = invoke_workers_ai_structured(
+                schema=schema,
+                messages=messages,
+                temperature=temperature,
+            )
+            logger.info(
+                "agent_completed request_id=%s agent=%s provider=cloudflare_workers_ai",
+                request_id,
+                agent,
+            )
+            return result
+        except LlamaCppUnavailable as error:
+            logger.warning(
+                "agent_failed request_id=%s agent=%s provider=cloudflare_workers_ai error_type=%s",
+                request_id,
+                agent,
+                type(error).__name__,
+            )
+            raise AnalysisUnavailable("Cloudflare Workers AI analysis unavailable") from error
+        finally:
+            self._llm_slots.release()
+
     def invoke_structured(
         self,
         *,
@@ -341,6 +385,32 @@ class AnalysisController:
                         "llama_cpp_fallback request_id=%s agent=%s fallback=gemini",
                         request_id, agent
                     )
+                    try:
+                        return self._invoke_gemini_structured(
+                            schema=schema,
+                            messages=messages,
+                            temperature=temperature,
+                            request_id=request_id,
+                            agent=agent,
+                            factory=factory,
+                        )
+                    except AnalysisUnavailable as fallback_error:
+                        raise AnalysisUnavailable(
+                            "Configured LLM providers are unavailable"
+                        ) from fallback_error
+                raise primary_error
+
+        if provider in {"cloudflare", "cloudflare_workers_ai", "workers_ai"}:
+            try:
+                return self._invoke_workers_ai_structured(
+                    schema=schema,
+                    messages=messages,
+                    temperature=temperature,
+                    request_id=request_id,
+                    agent=agent,
+                )
+            except AnalysisUnavailable as primary_error:
+                if fallback_provider in {"gemini", "google"}:
                     try:
                         return self._invoke_gemini_structured(
                             schema=schema,
@@ -401,7 +471,9 @@ def get_controller() -> AnalysisController:
         "GEMINI_RETRY_BASE_SECONDS", "GEMINI_MODEL_COOLDOWN_SECONDS",
         "GEMINI_DAILY_QUOTA_COOLDOWN_SECONDS", "LLM_PROVIDER", "LLM_PROVIDER_MESSAGE_AGENT",
         "LLM_PROVIDER_EXPLANATION_AGENT", "LLM_FALLBACK_PROVIDER", "LLM_FALLBACK_PROVIDER_MESSAGE_AGENT",
-        "LLM_FALLBACK_PROVIDER_EXPLANATION_AGENT")
+        "LLM_FALLBACK_PROVIDER_EXPLANATION_AGENT", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_MODEL", "CLOUDFLARE_TIMEOUT_SECONDS", "CLOUDFLARE_MAX_TOKENS",
+        "CLOUDFLARE_TEMPERATURE", "CLOUDFLARE_RETRY_COUNT", "CLOUDFLARE_REJECT_IF_BUSY")
     signature = tuple((key, os.getenv(key)) for key in keys)
     with _controller_lock:
         if _controller is None or signature != _controller_signature:

@@ -52,6 +52,47 @@ class LlamaCppSettings:
         )
 
 
+def workers_ai_settings() -> LlamaCppSettings:
+    """Build an OpenAI-compatible client configuration for Cloudflare Workers AI."""
+    account_id = os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    api_token = os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+    model = os.getenv("CLOUDFLARE_MODEL", "").strip()
+    if not account_id or not api_token or not model:
+        raise LlamaCppUnavailable(
+            "CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN, and CLOUDFLARE_MODEL are required"
+        )
+    return LlamaCppSettings(
+        base_url=f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1",
+        model=model,
+        api_key=api_token,
+        timeout_seconds=_positive_float("CLOUDFLARE_TIMEOUT_SECONDS", 45.0),
+        max_tokens=_positive_int("CLOUDFLARE_MAX_TOKENS", 256),
+        temperature=_non_negative_float("CLOUDFLARE_TEMPERATURE", 0.1),
+        retry_count=_non_negative_int("CLOUDFLARE_RETRY_COUNT", 0),
+    )
+
+
+def check_workers_ai_configuration() -> dict[str, Any]:
+    """Report whether Workers AI has the configuration needed for inference.
+
+    This intentionally avoids an inference request, which would consume model
+    capacity whenever Vercel runs a health check.
+    """
+    try:
+        settings = workers_ai_settings()
+    except LlamaCppUnavailable as exc:
+        return {
+            "status": "unavailable",
+            "provider": "cloudflare_workers_ai",
+            "error_type": type(exc).__name__,
+        }
+    return {
+        "status": "ok",
+        "provider": "cloudflare_workers_ai",
+        "model": settings.model,
+    }
+
+
 def _positive_int(name: str, default: int) -> int:
     try:
         return max(1, int(os.getenv(name, default)))
@@ -206,9 +247,11 @@ def invoke_structured(
     schema: type[T],
     messages: list[Any],
     temperature: float | None = None,
+    settings: LlamaCppSettings | None = None,
+    reject_if_busy: bool = False,
 ) -> T:
     """Call llama.cpp and validate the response with the requested Pydantic schema."""
-    settings = LlamaCppSettings.from_env()
+    settings = settings or LlamaCppSettings.from_env()
     request_messages = serialize_messages(messages)
     schema_instruction = _schema_instruction(schema)
 
@@ -232,6 +275,8 @@ def invoke_structured(
         # older server builds still have a deterministic contract to follow.
         "response_format": {"type": "json_object"},
     }
+    if reject_if_busy:
+        payload["options"] = {"rejectIfBusy": True}
 
     last_error: BaseException | None = None
     url = _completion_url(settings.base_url)
@@ -274,3 +319,20 @@ def invoke_structured(
             )
 
     raise LlamaCppUnavailable("llama.cpp analysis unavailable after bounded retries") from last_error
+
+
+def invoke_workers_ai_structured(
+    *,
+    schema: type[T],
+    messages: list[Any],
+    temperature: float | None = None,
+) -> T:
+    """Invoke a Cloudflare Workers AI model through its OpenAI-compatible API."""
+    return invoke_structured(
+        schema=schema,
+        messages=messages,
+        temperature=temperature,
+        settings=workers_ai_settings(),
+        reject_if_busy=os.getenv("CLOUDFLARE_REJECT_IF_BUSY", "true").strip().lower()
+        in {"1", "true", "yes", "on"},
+    )

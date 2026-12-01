@@ -7,6 +7,7 @@ os.environ.setdefault("MAX_CONCURRENT_ANALYSES", "1")
 os.environ.setdefault("MAX_CONCURRENT_LLM_REQUESTS", "1")
 
 from app.api import stateless  # noqa: E402
+from app.llm.llama_cpp import workers_ai_settings  # noqa: E402
 from app.vercel import app  # noqa: E402
 
 
@@ -52,3 +53,14 @@ def test_stateless_analysis_returns_workflow_result(monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["risk_level"] == "low"
+
+
+def test_workers_ai_uses_configurable_openai_compatible_url(monkeypatch):
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "account-123")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "token-123")
+    monkeypatch.setenv("CLOUDFLARE_MODEL", "@cf/qwen/qwen3.8-27b")
+
+    settings = workers_ai_settings()
+
+    assert settings.base_url.endswith("/accounts/account-123/ai/v1")
+    assert settings.model == "@cf/qwen/qwen3.8-27b"
